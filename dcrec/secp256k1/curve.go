@@ -1238,15 +1238,13 @@ func ScalarBaseMultNonConst(k *ModNScalar, result *JacobianPoint) {
 	scalarBaseMultNonConst(k, result)
 }
 
-// jacobianG is the secp256k1 base point converted to Jacobian coordinates and
-// is defined here to avoid repeatedly converting it.
-var jacobianG = makeJacobianG()
-
 // makeJacobianG returns the secp256k1 base point G in Jacobian coordinates with
 // Z = 1.  The coordinates are the big-endian bytes of Gx and Gy from [SECG]
 // section 2.4.1, so that computing the point needs neither math/big nor a
 // function literal, neither of which the Goose translator used to formally
-// verify the code accepts.
+// verify the code accepts.  Callers build the point where they need it rather
+// than reading a package variable, since Goose does not translate a package
+// variable initialized by a function call.
 func makeJacobianG() JacobianPoint {
 	gx := [32]byte{
 		0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
@@ -1269,7 +1267,8 @@ func makeJacobianG() JacobianPoint {
 
 // scalarBaseMultNonConstSlow computes k*G through ScalarMultNonConst.
 func scalarBaseMultNonConstSlow(k *ModNScalar, result *JacobianPoint) {
-	ScalarMultNonConst(k, &jacobianG, result)
+	g := makeJacobianG()
+	ScalarMultNonConst(k, &g, result)
 }
 
 // scalarBaseMultNonConstFast computes k*G through the precomputed lookup

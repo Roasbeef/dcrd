@@ -198,17 +198,42 @@ func TestGooseInverseValNonConstEquiv(t *testing.T) {
 	}
 }
 
-// TestGooseJacobianGEquiv ensures makeJacobianG, and so the package variable
-// jacobianG, holds exactly the limbs the original initializer computed from the
-// math/big curve parameters.
+// TestGooseJacobianGEquiv ensures makeJacobianG returns exactly the limbs the
+// original initializer of the package variable jacobianG computed from the
+// math/big curve parameters.  The variable is gone: scalarBaseMultNonConstSlow
+// calls makeJacobianG where it needs the point, which
+// TestGooseScalarBaseMultSlow exercises.
 func TestGooseJacobianGEquiv(t *testing.T) {
 	var want JacobianPoint
 	bigAffineToJacobian(curveParams.Gx, curveParams.Gy, &want)
 	if got := makeJacobianG(); got != want {
 		t.Fatalf("makeJacobianG: got %v, want %v", got, want)
 	}
-	if jacobianG != want {
-		t.Fatalf("jacobianG: got %v, want %v", jacobianG, want)
+}
+
+// TestGooseScalarBaseMultSlow ensures scalarBaseMultNonConstSlow, which the
+// tinygo build uses and which now builds G with makeJacobianG, agrees with the
+// table-driven scalarBaseMultNonConstFast on edge and random scalars.
+func TestGooseScalarBaseMultSlow(t *testing.T) {
+	seed := time.Now().Unix()
+	rng := rand.New(rand.NewSource(seed))
+	defer func() {
+		if t.Failed() {
+			t.Logf("random seed: %d", seed)
+		}
+	}()
+
+	scalars := inverseEdgeScalars()
+	for i := 0; i < 1000; i++ {
+		scalars = append(scalars, *randModNScalar(t, rng))
+	}
+	for _, k := range scalars {
+		var slow, fast JacobianPoint
+		scalarBaseMultNonConstSlow(&k, &slow)
+		scalarBaseMultNonConstFast(&k, &fast)
+		if !slow.EquivalentNonConst(&fast) {
+			t.Fatalf("k = %x: slow %v, fast %v", k.Bytes(), slow, fast)
+		}
 	}
 }
 

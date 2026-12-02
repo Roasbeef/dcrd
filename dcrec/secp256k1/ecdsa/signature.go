@@ -25,17 +25,14 @@ var (
 	// zero32 is an array of 32 bytes used for the purposes of zeroing and is
 	// defined here to avoid extra allocations.
 	zero32 = [32]byte{}
-
-	// orderAsFieldVal is the order of the secp256k1 curve group stored as a
-	// field value.  It is provided here to avoid the need to create it multiple
-	// times.
-	orderAsFieldVal = makeOrderAsFieldVal()
 )
 
 // makeOrderAsFieldVal returns the order of the secp256k1 curve group as a
 // normalized field value.  The order is given as its big-endian bytes, so that
 // computing it needs neither math/big nor a function literal, neither of which
-// the Goose translator used to formally verify the code accepts.
+// the Goose translator used to formally verify the code accepts.  Callers build
+// the value where they need it rather than reading a package variable, since
+// Goose does not translate a package variable initialized by a function call.
 func makeOrderAsFieldVal() secp256k1.FieldVal {
 	order := [32]byte{
 		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -304,6 +301,7 @@ func (sig *Signature) Verify(hash []byte, pubKey *secp256k1.PublicKey) bool {
 	// Step 10.
 	//
 	// Verified if (R + N) * z == X.x (mod P)
+	orderAsFieldVal := makeOrderAsFieldVal()
 	sigRModP.Add(&orderAsFieldVal)
 	result.Mul2(&sigRModP, z).Normalize()
 	return result.Equals(&X.X)
@@ -941,6 +939,7 @@ func RecoverCompact(signature, hash []byte) (*secp256k1.PublicKey, bool, error) 
 		// Step 3.2.
 		//
 		// r = r + N (mod P)
+		orderAsFieldVal := makeOrderAsFieldVal()
 		fieldR.Add(&orderAsFieldVal)
 	}
 	fieldR.Normalize()
