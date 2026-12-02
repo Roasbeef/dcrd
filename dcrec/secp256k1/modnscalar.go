@@ -6,7 +6,6 @@ package secp256k1
 
 import (
 	"encoding/hex"
-	"math/big"
 )
 
 // References:
@@ -1063,13 +1062,31 @@ func (s *ModNScalar) Negate() *ModNScalar {
 // The scalar is returned to support chaining.  This enables syntax like:
 // s3.InverseVal(s1).Mul(s2) so that s3 = s1^-1 * s2.
 func (s *ModNScalar) InverseValNonConst(val *ModNScalar) *ModNScalar {
-	// This is making use of big integers for now.  Ideally it will be replaced
-	// with an implementation that does not depend on big integers.
-	valBytes := val.Bytes()
-	bigVal := new(big.Int).SetBytes(valBytes[:])
-	bigVal.ModInverse(bigVal, curveParams.N)
-	s.SetByteSlice(bigVal.Bytes())
-	return s
+	// The group order n is prime, so Fermat's little theorem gives
+	// a^(n-2) ≡ a^-1 (mod n) for every nonzero a.  For a = 0 the power is 0,
+	// which is also the result the previous math/big implementation (through
+	// big.Int.ModInverse, which leaves 0 unchanged) produced.
+	//
+	// The power is computed by left-to-right binary exponentiation over the
+	// 256 bits of n-2, given here as big-endian 32-bit words.  The exponent
+	// is public, so the branch on its bits leaks nothing about the input.
+	orderMinusTwo := [8]uint32{
+		orderWordSeven, orderWordSix, orderWordFive, orderWordFour,
+		orderWordThree, orderWordTwo, orderWordOne, orderWordZero - 2,
+	}
+
+	// Copy the input first since s and val may alias.
+	var base, result ModNScalar
+	base.Set(val)
+	result.SetInt(1)
+	for i := 0; i < 256; i++ {
+		result.Square()
+		word := orderMinusTwo[i/32]
+		if (word>>(31-uint32(i%32)))&1 == 1 {
+			result.Mul(&base)
+		}
+	}
+	return s.Set(&result)
 }
 
 // InverseNonConst finds the modular multiplicative inverse of the scalar in

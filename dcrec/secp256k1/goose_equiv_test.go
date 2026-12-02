@@ -5,6 +5,7 @@
 package secp256k1
 
 import (
+	"math/big"
 	"math/rand"
 	"testing"
 	"time"
@@ -97,5 +98,102 @@ func TestGooseModNScalarSetEquiv(t *testing.T) {
 			t.Fatalf("aliased Set changed the value: got %x, want %x",
 				alias.n, val.n)
 		}
+	}
+}
+
+// inverseValNonConstOrig is ModNScalar.InverseValNonConst as it was before the
+// rewrite, through math/big.
+func inverseValNonConstOrig(s, val *ModNScalar) *ModNScalar {
+	valBytes := val.Bytes()
+	bigVal := new(big.Int).SetBytes(valBytes[:])
+	bigVal.ModInverse(bigVal, curveParams.N)
+	s.SetByteSlice(bigVal.Bytes())
+	return s
+}
+
+// checkInverseEquiv fails the test unless the rewritten InverseValNonConst and
+// InverseNonConst agree with the original on val, limb for limb.
+func checkInverseEquiv(t *testing.T, val *ModNScalar) {
+	t.Helper()
+
+	var want, got ModNScalar
+	inverseValNonConstOrig(&want, val)
+	if r := got.InverseValNonConst(val); r != &got {
+		t.Fatal("InverseValNonConst did not return its receiver")
+	}
+	if got != want {
+		t.Fatalf("InverseValNonConst(%x): got %x, want %x", val.n, got.n,
+			want.n)
+	}
+
+	// In place, with the receiver aliasing the argument.
+	inPlace := *val
+	inPlace.InverseNonConst()
+	if inPlace != want {
+		t.Fatalf("InverseNonConst(%x): got %x, want %x", val.n, inPlace.n,
+			want.n)
+	}
+}
+
+// TestGooseInverseValNonConstEquiv ensures the math/big-free InverseValNonConst
+// returns the same limbs as the original math/big implementation on edge values
+// (zero, one, n-1, n-2, the half order, powers of two), on values whose limbs
+// are not reduced below the group order, and on many random scalars.
+func TestGooseInverseValNonConstEquiv(t *testing.T) {
+	seed := time.Now().Unix()
+	rng := rand.New(rand.NewSource(seed))
+	defer func() {
+		if t.Failed() {
+			t.Logf("random seed: %d", seed)
+		}
+	}()
+
+	// Edge values given in hex, set through the public API, so reduced.
+	edges := []string{
+		"0", "1", "2", "3",
+		"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140", // n-1
+		"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036413f", // n-2
+		"7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0", // (n-1)/2
+		"7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1", // (n+1)/2
+		"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", // 2^256-1 mod n
+		"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", // n, reduces to 0
+	}
+	for _, h := range edges {
+		checkInverseEquiv(t, new(ModNScalar).SetHex(h))
+	}
+	for k := 0; k < 256; k++ {
+		var b [32]byte
+		b[31-k/8] = 1 << (k % 8)
+		var s ModNScalar
+		s.SetBytes(&b)
+		checkInverseEquiv(t, &s)
+	}
+
+	// Limbs that are not reduced below n: n itself, n+1, 2^256-1, and random
+	// values at or above n.  The API never produces these, but both
+	// implementations accept them.
+	unreduced := []ModNScalar{
+		{n: [8]uint32{orderWordZero, orderWordOne, orderWordTwo,
+			orderWordThree, orderWordFour, orderWordFive, orderWordSix,
+			orderWordSeven}},
+		{n: [8]uint32{orderWordZero + 1, orderWordOne, orderWordTwo,
+			orderWordThree, orderWordFour, orderWordFive, orderWordSix,
+			orderWordSeven}},
+		{n: [8]uint32{^uint32(0), ^uint32(0), ^uint32(0), ^uint32(0),
+			^uint32(0), ^uint32(0), ^uint32(0), ^uint32(0)}},
+	}
+	for i := 0; i < 1000; i++ {
+		s := ModNScalar{n: [8]uint32{rng.Uint32(), rng.Uint32(),
+			rng.Uint32(), rng.Uint32(), ^uint32(0), ^uint32(0), ^uint32(0),
+			^uint32(0)}}
+		unreduced = append(unreduced, s)
+	}
+	for i := range unreduced {
+		checkInverseEquiv(t, &unreduced[i])
+	}
+
+	// Random scalars.
+	for i := 0; i < 100000; i++ {
+		checkInverseEquiv(t, randModNScalar(t, rng))
 	}
 }
