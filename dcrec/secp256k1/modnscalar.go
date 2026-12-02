@@ -6,6 +6,7 @@ package secp256k1
 
 import (
 	"encoding/hex"
+	"math/big"
 )
 
 // References:
@@ -1056,37 +1057,92 @@ func (s *ModNScalar) Negate() *ModNScalar {
 	return s.NegateVal(s)
 }
 
-// InverseValNonConst finds the modular multiplicative inverse of the passed
-// scalar and stores result in s in *non-constant* time.
+// inverseCandidate returns the big-endian bytes of a candidate for the
+// multiplicative inverse modulo the group order of the number whose big-endian
+// bytes are val, computed with math/big.  When there is no inverse (val is
+// zero modulo the group order) it returns the bytes of val reduced modulo the
+// group order, so zero.  The result is only a candidate: InverseValNonConst
+// checks it before using it, so nothing depends on math/big being correct.
 //
-// The scalar is returned to support chaining.  This enables syntax like:
-// s3.InverseVal(s1).Mul(s2) so that s3 = s1^-1 * s2.
-func (s *ModNScalar) InverseValNonConst(val *ModNScalar) *ModNScalar {
-	// The group order n is prime, so Fermat's little theorem gives
-	// a^(n-2) ≡ a^-1 (mod n) for every nonzero a.  For a = 0 the power is 0,
-	// which is also the result the previous math/big implementation (through
-	// big.Int.ModInverse, which leaves 0 unchanged) produced.
-	//
-	// The power is computed by left-to-right binary exponentiation over the
-	// 256 bits of n-2, given here as big-endian 32-bit words.  The exponent
-	// is public, so the branch on its bits leaks nothing about the input.
+// It is kept apart from the rest of the inversion because the Goose translator
+// used to formally verify the code has no model of math/big; the verified
+// code treats it as a function that returns some 32 bytes.
+func inverseCandidate(val *[32]byte) [32]byte {
+	bigVal := new(big.Int).SetBytes(val[:])
+	bigVal.Mod(bigVal, curveParams.N)
+	bigVal.ModInverse(bigVal, curveParams.N)
+	var candidate [32]byte
+	bigVal.FillBytes(candidate[:])
+	return candidate
+}
+
+// inverseFermat stores the multiplicative inverse of val modulo the group order
+// in result, as val^(n-2), and stores 0 for val = 0.  The group order n is
+// prime, so Fermat's little theorem gives a^(n-2) ≡ a^-1 (mod n) for every
+// nonzero a.
+//
+// The power is computed by left-to-right binary exponentiation over the 256
+// bits of n-2, given here as big-endian 32-bit words.  The exponent is public,
+// so the branch on its bits leaks nothing about the input.  The receiver of
+// every multiplication is a temporary distinct from its arguments and val is
+// only read, so val may alias result.
+func inverseFermat(val, result *ModNScalar) {
 	orderMinusTwo := [8]uint32{
 		orderWordSeven, orderWordSix, orderWordFive, orderWordFour,
 		orderWordThree, orderWordTwo, orderWordOne, orderWordZero - 2,
 	}
 
-	// Copy the input first since s and val may alias.
-	var base, result ModNScalar
-	base.Set(val)
-	result.SetInt(1)
+	var acc, tmp ModNScalar
+	acc.SetInt(1)
 	for i := 0; i < 256; i++ {
-		result.Square()
+		tmp.Mul2(&acc, &acc)
+		acc.Set(&tmp)
 		word := orderMinusTwo[i/32]
 		if (word>>(31-uint32(i%32)))&1 == 1 {
-			result.Mul(&base)
+			tmp.Mul2(&acc, val)
+			acc.Set(&tmp)
+		}
+	}
+	result.Set(&acc)
+}
+
+// inverseValChecked stores the multiplicative inverse of val modulo the group
+// order in s, and 0 for val = 0, given candidate bytes for the inverse.  The
+// candidate is used only when it reduces to a scalar w with w*val = 1;
+// otherwise the inverse is computed with inverseFermat.  The result is
+// therefore the inverse whatever the candidate is.
+//
+// The scalar is returned to support chaining.
+func (s *ModNScalar) inverseValChecked(val *ModNScalar, candidate *[32]byte) *ModNScalar {
+	// The result is built in a local and copied into s last since s and val
+	// may alias.
+	var result ModNScalar
+	if !val.IsZero() {
+		var prod, one ModNScalar
+		result.SetBytes(candidate)
+		prod.Mul2(&result, val)
+		one.SetInt(1)
+		if !prod.Equals(&one) {
+			inverseFermat(val, &result)
 		}
 	}
 	return s.Set(&result)
+}
+
+// InverseValNonConst finds the modular multiplicative inverse of the passed
+// scalar and stores result in s in *non-constant* time.  It stores 0 when the
+// passed scalar is 0.
+//
+// The scalar is returned to support chaining.  This enables syntax like:
+// s3.InverseVal(s1).Mul(s2) so that s3 = s1^-1 * s2.
+func (s *ModNScalar) InverseValNonConst(val *ModNScalar) *ModNScalar {
+	// math/big computes a candidate quickly; inverseValChecked verifies it
+	// with one multiplication and falls back to Fermat's little theorem if it
+	// is wrong.
+	var valBytes [32]byte
+	val.PutBytes(&valBytes)
+	candidate := inverseCandidate(&valBytes)
+	return s.inverseValChecked(val, &candidate)
 }
 
 // InverseNonConst finds the modular multiplicative inverse of the scalar in

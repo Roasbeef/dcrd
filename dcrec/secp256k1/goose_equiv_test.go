@@ -211,3 +211,125 @@ func TestGooseJacobianGEquiv(t *testing.T) {
 		t.Fatalf("jacobianG: got %v, want %v", jacobianG, want)
 	}
 }
+
+// inverseEdgeScalars returns reduced edge values for the inversion tests:
+// zero, small values, n-1, n-2, the half order and its successor, and every
+// power of two.
+func inverseEdgeScalars() []ModNScalar {
+	var out []ModNScalar
+	for _, h := range []string{
+		"0", "1", "2", "3",
+		"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+		"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036413f",
+		"7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0",
+		"7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1",
+	} {
+		out = append(out, *new(ModNScalar).SetHex(h))
+	}
+	for k := 0; k < 256; k++ {
+		var b [32]byte
+		b[31-k/8] = 1 << (k % 8)
+		var s ModNScalar
+		s.SetBytes(&b)
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestGooseInverseFermatEquiv ensures the Fermat fallback alone returns the
+// same limbs as the original math/big implementation on edge values and random
+// scalars, both into a fresh result and in place.
+func TestGooseInverseFermatEquiv(t *testing.T) {
+	seed := time.Now().Unix()
+	rng := rand.New(rand.NewSource(seed))
+	defer func() {
+		if t.Failed() {
+			t.Logf("random seed: %d", seed)
+		}
+	}()
+
+	vals := inverseEdgeScalars()
+	for i := 0; i < 2000; i++ {
+		vals = append(vals, *randModNScalar(t, rng))
+	}
+	for i := range vals {
+		val := vals[i]
+		var want, got ModNScalar
+		inverseValNonConstOrig(&want, &val)
+		inverseFermat(&val, &got)
+		if got != want {
+			t.Fatalf("inverseFermat(%x): got %x, want %x", val.n, got.n,
+				want.n)
+		}
+		inPlace := val
+		inverseFermat(&inPlace, &inPlace)
+		if inPlace != want {
+			t.Fatalf("aliased inverseFermat(%x): got %x, want %x", val.n,
+				inPlace.n, want.n)
+		}
+	}
+}
+
+// TestGooseInverseValCheckedFallback ensures the check-then-fall-back step
+// returns the true inverse for wrong candidates (zero, one, random bytes, the
+// true inverse plus one, values at or above the group order) as well as for the
+// right one, and with the receiver aliasing the argument.
+func TestGooseInverseValCheckedFallback(t *testing.T) {
+	seed := time.Now().Unix()
+	rng := rand.New(rand.NewSource(seed))
+	defer func() {
+		if t.Failed() {
+			t.Logf("random seed: %d", seed)
+		}
+	}()
+
+	vals := inverseEdgeScalars()
+	for i := 0; i < 300; i++ {
+		vals = append(vals, *randModNScalar(t, rng))
+	}
+	for i := range vals {
+		val := vals[i]
+		var want ModNScalar
+		inverseValNonConstOrig(&want, &val)
+		wantBytes := want.Bytes()
+		wantBig := new(big.Int).SetBytes(wantBytes[:])
+
+		var random [32]byte
+		if _, err := rng.Read(random[:]); err != nil {
+			t.Fatalf("failed to read random: %v", err)
+		}
+		var plusOne, plusOrder, allOnes [32]byte
+		new(big.Int).Add(wantBig, big.NewInt(1)).FillBytes(plusOne[:])
+		// The true inverse plus n, unreduced, when it fits in 32 bytes; n
+		// itself otherwise.
+		unreduced := new(big.Int).Add(wantBig, curveParams.N)
+		if unreduced.BitLen() > 256 {
+			unreduced.Set(curveParams.N)
+		}
+		unreduced.FillBytes(plusOrder[:])
+		for j := range allOnes {
+			allOnes[j] = 0xff
+		}
+		var zero, one [32]byte
+		one[31] = 1
+		candidates := [][32]byte{zero, one, random, plusOne, plusOrder,
+			allOnes, wantBytes}
+		for _, c := range candidates {
+			c := c
+			var got ModNScalar
+			if r := got.inverseValChecked(&val, &c); r != &got {
+				t.Fatal("inverseValChecked did not return its receiver")
+			}
+			if got != want {
+				t.Fatalf("inverseValChecked(%x, %x): got %x, want %x",
+					val.n, c, got.n, want.n)
+			}
+			inPlace := val
+			inPlace.inverseValChecked(&inPlace, &c)
+			if inPlace != want {
+				t.Fatalf("aliased inverseValChecked(%x, %x): got %x, "+
+					"want %x", val.n, c, inPlace.n, want.n)
+			}
+		}
+	}
+}
