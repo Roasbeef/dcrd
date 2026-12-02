@@ -160,7 +160,11 @@ func (s ModNScalar) String() string {
 // s := new(ModNScalar).Set(s2).Add(1) so that s = s2 + 1 where s2 is not
 // modified.
 func (s *ModNScalar) Set(val *ModNScalar) *ModNScalar {
-	*s = *val
+	// Copy through a local so the struct is never copied directly between
+	// two memory locations, which the Goose translation used for formal
+	// verification rejects.
+	v := *val
+	*s = v
 	return s
 }
 

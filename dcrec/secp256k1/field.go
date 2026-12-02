@@ -213,7 +213,11 @@ func (f *FieldVal) Zero() {
 //	Output Normalized: Same as input value
 //	Output Max Magnitude: Same as input value
 func (f *FieldVal) Set(val *FieldVal) *FieldVal {
-	*f = *val
+	// Copy through a local so the struct is never copied directly between
+	// two memory locations, which the Goose translation used for formal
+	// verification rejects.
+	v := *val
+	*f = v
 	return f
 }
 
