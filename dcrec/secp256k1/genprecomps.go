@@ -332,7 +332,7 @@ func deriveEndomorphismParams() [2]endomorphismParams {
 }
 
 func main() {
-	fi, err := os.Create("compressedbytepoints.go")
+	fi, err := os.Create("compressedbytepoints_test.go")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -362,14 +362,10 @@ func main() {
 	fmt.Fprintln(fi, "// Auto-generated file (see genprecomps.go)")
 	fmt.Fprintln(fi, "// DO NOT EDIT")
 	fmt.Fprintln(fi)
+	fmt.Fprintln(fi, "// compressedBytePoints is the base64 encoding of the zlib-compressed table of")
+	fmt.Fprintln(fi, "// pre-computed byte points the package decoded on first use before it computed")
+	fmt.Fprintln(fi, "// the table itself.  The tests compare computeBytePoints against it.")
 	fmt.Fprintf(fi, "var compressedBytePoints = %q\n", string(encoded))
-	fmt.Fprintln(fi)
-	fmt.Fprintln(fi, "// Set accessor to a real function.")
-	fmt.Fprintln(fi, "func init() {")
-	fmt.Fprintln(fi, "	compressedBytePointsFn = func() string {")
-	fmt.Fprintln(fi, "		return compressedBytePoints")
-	fmt.Fprintln(fi, "	}")
-	fmt.Fprintln(fi, "}")
 
 	printParams := func(p *endomorphismParams) {
 		fmt.Printf("lambda: %x\n", p.lambda)

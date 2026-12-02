@@ -5,8 +5,12 @@
 package secp256k1
 
 import (
+	"compress/zlib"
+	"encoding/base64"
+	"io"
 	"math/big"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 )
@@ -201,8 +205,8 @@ func TestGooseInverseValNonConstEquiv(t *testing.T) {
 // TestGooseJacobianGEquiv ensures makeJacobianG returns exactly the limbs the
 // original initializer of the package variable jacobianG computed from the
 // math/big curve parameters.  The variable is gone: scalarBaseMultNonConstSlow
-// calls makeJacobianG where it needs the point, which
-// TestGooseScalarBaseMultSlow exercises.
+// and computeBytePoints call makeJacobianG where they need the point, which
+// TestGooseScalarBaseMultSlow and TestGooseBytePointsEquiv exercise.
 func TestGooseJacobianGEquiv(t *testing.T) {
 	var want JacobianPoint
 	bigAffineToJacobian(curveParams.Gx, curveParams.Gy, &want)
@@ -356,5 +360,88 @@ func TestGooseInverseValCheckedFallback(t *testing.T) {
 					"want %x", val.n, c, inPlace.n, want.n)
 			}
 		}
+	}
+}
+
+// decodeBytePointsOrig is the body of the closure that loaded the byte point
+// table before the rewrite, kept verbatim except that it reads the compressed
+// table from its argument and returns the table rather than storing it.
+func decodeBytePointsOrig(bp string) *bytePointTable {
+	// Decompress the pre-computed table used to accelerate scalar base
+	// multiplication.
+	decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(bp))
+	r, err := zlib.NewReader(decoder)
+	if err != nil {
+		panic(err)
+	}
+	serialized, err := io.ReadAll(r)
+	if err != nil {
+		panic(err)
+	}
+
+	// Deserialize the precomputed byte points and set the memory table to
+	// them.
+	offset := 0
+	var bytePoints bytePointTable
+	for byteNum := 0; byteNum < len(bytePoints); byteNum++ {
+		// All points in this window.
+		for i := 0; i < len(bytePoints[byteNum]); i++ {
+			p := &bytePoints[byteNum][i]
+			p.X.SetByteSlice(serialized[offset:])
+			offset += 32
+			p.Y.SetByteSlice(serialized[offset:])
+			offset += 32
+			p.Z.SetInt(1)
+		}
+	}
+	return &bytePoints
+}
+
+// TestGooseBytePointsEquiv ensures the byte point table computed from the group
+// operations holds, limb for limb, every entry of the table the package decoded
+// from its embedded compressed constant before the rewrite, and that
+// s256BytePoints returns that table.
+func TestGooseBytePointsEquiv(t *testing.T) {
+	want := decodeBytePointsOrig(compressedBytePoints)
+
+	var got bytePointTable
+	computeBytePoints(&got)
+
+	compared := 0
+	for byteNum := range want {
+		for i := range want[byteNum] {
+			if got[byteNum][i] != want[byteNum][i] {
+				t.Fatalf("entry [%d][%d]: got %v, want %v", byteNum, i,
+					got[byteNum][i], want[byteNum][i])
+			}
+			compared++
+		}
+	}
+	if compared != 32*256 {
+		t.Fatalf("compared %d entries, want %d", compared, 32*256)
+	}
+
+	if *s256BytePoints() != *want {
+		t.Fatal("s256BytePoints does not return the original table")
+	}
+}
+
+// BenchmarkGooseBytePointsCompute measures the one-time cost of computing the
+// byte point table from the group operations.
+func BenchmarkGooseBytePointsCompute(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		var table bytePointTable
+		computeBytePoints(&table)
+	}
+}
+
+// BenchmarkGooseBytePointsDecodeOrig measures the one-time cost of decoding the
+// byte point table from the embedded compressed constant, as the package did
+// before the rewrite.
+func BenchmarkGooseBytePointsDecodeOrig(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		decodeBytePointsOrig(compressedBytePoints)
 	}
 }

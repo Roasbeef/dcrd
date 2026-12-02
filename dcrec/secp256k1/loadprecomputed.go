@@ -6,86 +6,127 @@
 package secp256k1
 
 import (
-	"compress/zlib"
-	"encoding/base64"
-	"io"
-	"strings"
 	"sync"
 )
 
+// The generator writes the compressed table the tests compare
+// computeBytePoints against.
 //go:generate go run genprecomps.go
 
 // bytePointTable describes a table used to house pre-computed values for
 // accelerating scalar base multiplication.
 type bytePointTable [32][256]JacobianPoint
 
-// compressedBytePointsFn is set to a real function by the code generation to
-// return the compressed pre-computed values for accelerating scalar base
-// multiplication.
-var compressedBytePointsFn func() string
+// computeBytePoints fills the provided zero-valued table with the pre-computed
+// values used to accelerate scalar base multiplication.
+//
+// Entry i of window byteNum is the point i*256^(31-byteNum)*G in affine form
+// (Z = 1) with normalized coordinates, so that window byteNum holds the
+// multiples of G for the byte of a big-endian scalar at that index.  Entry 0
+// of every window is left as X = Y = 0, Z = 1, which AddNonConst treats as the
+// point at infinity.
+//
+// The base point of the last window is G itself, and the base point of the
+// window before a window is entry 255 of that window plus its base point, which
+// is 256 times its base point.
+//
+// The table is computed from the group operations rather than decoded from a
+// compressed constant, so that it is fully determined by code the Goose
+// translator used to formally verify the package accepts.
+func computeBytePoints(table *bytePointTable) {
+	base := makeJacobianG()
+	for byteNum := len(table) - 1; byteNum >= 0; byteNum-- {
+		window := &table[byteNum]
+		computeWindow(window, &base)
+		if byteNum > 0 {
+			var next JacobianPoint
+			AddNonConst(&window[len(window)-1], &base, &next)
+			next.ToAffine()
+			base.Set(&next)
+		}
+	}
+}
 
-// s256BytePoints houses pre-computed values used to accelerate scalar base
-// multiplication such that they are only loaded on first use.
-var s256BytePoints = func() func() *bytePointTable {
-	// mustLoadBytePoints decompresses and deserializes the pre-computed byte
-	// points used to accelerate scalar base multiplication for the secp256k1
-	// curve.
-	//
-	// This approach is used since it allows the compile to use significantly
-	// less ram and be performed much faster than it is with hard-coding the
-	// final in-memory data structure.  At the same time, it is quite fast to
-	// generate the in-memory data structure on first use with this approach
-	// versus computing the table.
-	//
-	// It will panic on any errors because the data is hard coded and thus any
-	// errors means something is wrong in the source code.
-	var data *bytePointTable
-	mustLoadBytePoints := func() {
-		// There will be no byte points to load when generating them.
-		if compressedBytePointsFn == nil {
-			return
-		}
-		bp := compressedBytePointsFn()
+// computeWindow fills the provided zero-valued window with the multiples
+// i*base for i from 1 to 255 in affine form (Z = 1) with normalized
+// coordinates, and leaves entry 0 as X = Y = 0, Z = 1.  The base point must be
+// in affine form with normalized coordinates, and none of its multiples i*base
+// for i from 1 to 255 may be the point at infinity.
+//
+// Entry i is computed as entry i-1 plus the base point, all in Jacobian
+// coordinates, and the entries are then converted to affine form together with
+// a single field inversion (see windowToAffine).  The running sum is kept in a
+// local so that every step touches a single entry of the window.
+func computeWindow(window *[256]JacobianPoint, base *JacobianPoint) {
+	window[0].Z.SetInt(1)
+	window[1].Set(base)
+	var acc JacobianPoint
+	acc.Set(base)
+	for i := 2; i < len(window); i++ {
+		AddNonConst(&acc, base, &window[i])
+		acc.Set(&window[i])
+	}
+	windowToAffine(window)
+}
 
-		// Decompress the pre-computed table used to accelerate scalar base
-		// multiplication.
-		decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(bp))
-		r, err := zlib.NewReader(decoder)
-		if err != nil {
-			panic(err)
-		}
-		serialized, err := io.ReadAll(r)
-		if err != nil {
-			panic(err)
-		}
-
-		// Deserialize the precomputed byte points and set the memory table to
-		// them.
-		offset := 0
-		var bytePoints bytePointTable
-		for byteNum := 0; byteNum < len(bytePoints); byteNum++ {
-			// All points in this window.
-			for i := 0; i < len(bytePoints[byteNum]); i++ {
-				p := &bytePoints[byteNum][i]
-				p.X.SetByteSlice(serialized[offset:])
-				offset += 32
-				p.Y.SetByteSlice(serialized[offset:])
-				offset += 32
-				p.Z.SetInt(1)
-			}
-		}
-		data = &bytePoints
+// windowToAffine converts entries 2 through 255 of the provided window to
+// affine form (Z = 1) with normalized coordinates.  Every one of those entries
+// must have normalized coordinates and a nonzero Z.
+//
+// It uses Montgomery's trick to need a single field inversion: with prefix[i]
+// the product of the Z values of entries 2 through i (and prefix[1] = 1), the
+// inverse of the Z value of entry i is the inverse of prefix[i] times
+// prefix[i-1], and the inverse of prefix[i-1] is the inverse of prefix[i] times
+// the Z value of entry i.
+func windowToAffine(window *[256]JacobianPoint) {
+	var prefix [256]FieldVal
+	var acc FieldVal
+	acc.SetInt(1)
+	for i := 2; i < len(window); i++ {
+		prefix[i-1].Set(&acc)
+		acc.Mul(&window[i].Z)
 	}
 
-	// Return a closure that initializes the data on first access.  This is done
-	// because the table takes a non-trivial amount of memory and initializing
-	// it unconditionally would cause anything that imports the package, either
-	// directly, or indirectly via transitive deps, to use that memory even if
-	// the caller never accesses any parts of the package that actually needs
-	// access to it.
-	var loadBytePointsOnce sync.Once
-	return func() *bytePointTable {
-		loadBytePointsOnce.Do(mustLoadBytePoints)
-		return data
+	// inv is the inverse of prefix[i] at the start of each iteration.
+	var inv FieldVal
+	inv.Set(&acc).Inverse()
+	for i := len(window) - 1; i >= 2; i-- {
+		var zInv, zInv2 FieldVal
+		zInv.Mul2(&inv, &prefix[i-1]) // zInv = 1/Z_i
+		inv.Mul(&window[i].Z)         // inv = 1/prefix[i-1]
+		zInv2.SquareVal(&zInv)        // zInv2 = 1/Z_i^2
+		p := &window[i]
+		p.X.Mul(&zInv2).Normalize()           // X = X/Z_i^2
+		p.Y.Mul(zInv2.Mul(&zInv)).Normalize() // Y = Y/Z_i^3
+		p.Z.SetInt(1)
 	}
-}()
+}
+
+// s256BytePointsData houses the pre-computed values used to accelerate scalar
+// base multiplication once they have been computed on first use.
+var s256BytePointsData *bytePointTable
+
+// s256BytePointsOnce guards the computation of s256BytePointsData.
+var s256BytePointsOnce sync.Once
+
+// loadBytePoints computes the pre-computed values used to accelerate scalar
+// base multiplication and stores them in s256BytePointsData.
+func loadBytePoints() {
+	table := new(bytePointTable)
+	computeBytePoints(table)
+	s256BytePointsData = table
+}
+
+// s256BytePoints returns the pre-computed values used to accelerate scalar base
+// multiplication, computing them on first use.
+//
+// This is done on first use rather than at package initialization because the
+// table takes a non-trivial amount of memory and time to compute, and
+// initializing it unconditionally would cause anything that imports the
+// package, either directly, or indirectly via transitive deps, to pay that cost
+// even if the caller never accesses any parts of the package that actually
+// need it.
+func s256BytePoints() *bytePointTable {
+	s256BytePointsOnce.Do(loadBytePoints)
+	return s256BytePointsData
+}
