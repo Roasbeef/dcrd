@@ -197,3 +197,17 @@ func TestGooseInverseValNonConstEquiv(t *testing.T) {
 		checkInverseEquiv(t, randModNScalar(t, rng))
 	}
 }
+
+// TestGooseJacobianGEquiv ensures makeJacobianG, and so the package variable
+// jacobianG, holds exactly the limbs the original initializer computed from the
+// math/big curve parameters.
+func TestGooseJacobianGEquiv(t *testing.T) {
+	var want JacobianPoint
+	bigAffineToJacobian(curveParams.Gx, curveParams.Gy, &want)
+	if got := makeJacobianG(); got != want {
+		t.Fatalf("makeJacobianG: got %v, want %v", got, want)
+	}
+	if jacobianG != want {
+		t.Fatalf("jacobianG: got %v, want %v", jacobianG, want)
+	}
+}

@@ -29,12 +29,24 @@ var (
 	// orderAsFieldVal is the order of the secp256k1 curve group stored as a
 	// field value.  It is provided here to avoid the need to create it multiple
 	// times.
-	orderAsFieldVal = func() secp256k1.FieldVal {
-		var f secp256k1.FieldVal
-		f.SetByteSlice(secp256k1.Params().N.Bytes())
-		return f
-	}()
+	orderAsFieldVal = makeOrderAsFieldVal()
 )
+
+// makeOrderAsFieldVal returns the order of the secp256k1 curve group as a
+// normalized field value.  The order is given as its big-endian bytes, so that
+// computing it needs neither math/big nor a function literal, neither of which
+// the Goose translator used to formally verify the code accepts.
+func makeOrderAsFieldVal() secp256k1.FieldVal {
+	order := [32]byte{
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+		0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b,
+		0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+	}
+	var f secp256k1.FieldVal
+	f.SetBytes(&order)
+	return f
+}
 
 const (
 	// asn1SequenceID is the ASN.1 identifier for a sequence and is used when

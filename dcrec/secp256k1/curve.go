@@ -1240,11 +1240,32 @@ func ScalarBaseMultNonConst(k *ModNScalar, result *JacobianPoint) {
 
 // jacobianG is the secp256k1 base point converted to Jacobian coordinates and
 // is defined here to avoid repeatedly converting it.
-var jacobianG = func() JacobianPoint {
+var jacobianG = makeJacobianG()
+
+// makeJacobianG returns the secp256k1 base point G in Jacobian coordinates with
+// Z = 1.  The coordinates are the big-endian bytes of Gx and Gy from [SECG]
+// section 2.4.1, so that computing the point needs neither math/big nor a
+// function literal, neither of which the Goose translator used to formally
+// verify the code accepts.
+func makeJacobianG() JacobianPoint {
+	gx := [32]byte{
+		0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac,
+		0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+		0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9,
+		0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98,
+	}
+	gy := [32]byte{
+		0x48, 0x3a, 0xda, 0x77, 0x26, 0xa3, 0xc4, 0x65,
+		0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11, 0x08, 0xa8,
+		0xfd, 0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19,
+		0x9c, 0x47, 0xd0, 0x8f, 0xfb, 0x10, 0xd4, 0xb8,
+	}
 	var G JacobianPoint
-	bigAffineToJacobian(curveParams.Gx, curveParams.Gy, &G)
+	G.X.SetBytes(&gx)
+	G.Y.SetBytes(&gy)
+	G.Z.SetInt(1)
 	return G
-}()
+}
 
 // scalarBaseMultNonConstSlow computes k*G through ScalarMultNonConst.
 func scalarBaseMultNonConstSlow(k *ModNScalar, result *JacobianPoint) {
